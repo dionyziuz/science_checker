@@ -1,0 +1,5 @@
+arxiv-latex-cleaner
+paper-preflight
+sympy
+numpy
+scipy
