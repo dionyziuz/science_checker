@@ -10,9 +10,19 @@ comparator.json, formalization.yaml, README.md, paper/) for:
   4. Exact public theorem signature parity between Challenge.lean & Solution.lean.
   5. Solution.lean == paper/anc/*Core.lean byte parity (when anc/ exists).
   6. Forbidden-token scan on Solution.lean (sorry, admit, native_decide, etc.).
-  7. Editorial prose red-flag scan ("unconditional", "zero-logarithm" with Nat.log,
-     Unicode em-dashes in main.tex, abstract length > 1920 chars, original-proof
-     combined with independently-proves).
+  7. Editorial prose & provenance red-flag scans (#243, #263, #291, #699 lessons):
+     - original-proof combined with independently-proves
+     - "unconditional(ly)" on conditional theorems
+     - "refereed" / "peer-reviewed" in metadata, prose, or git commit messages
+       when review.status == "self-assessed"
+     - review.notes missing explicit disclaimer that no independent human peer
+       refereeing has occurred
+     - unqualified novelty superlatives ("nobody has", "beyond all known", etc.)
+     - leaked internal harness cycle tags (e.g., c46, c80) in public docs/headers
+     - "zero-logarithm" when Nat.log is present; Unicode em-dashes in main.tex
+     - abstract length > 1920 chars
+     - arXiv tarball hygiene (redundant references.bib or un-inlined \bibliography)
+     - formalization.yaml Theorem X.Y numbering vs paper/main.tex rendered counters
 """
 
 from __future__ import annotations
@@ -20,7 +30,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
+import tarfile
 import urllib.request
 from pathlib import Path
 
@@ -39,6 +51,15 @@ FORBIDDEN_TOKENS = [
     r"\bextern\b",
     r"(?m)^\s*(?:private\s+|public\s+)?axiom\b",
 ]
+UNQUALIFIED_NOVELTY_PATTERNS = [
+    r"\bnobody\s+has\b",
+    r"\bno\s+one\s+has\s+ever\b",
+    r"\bbeyond\s+all\s+known\s+literature\b",
+    r"\bfirst\s+ever\s+in\s+history\b",
+    r"\bstrictly\s+new\s+across\s+all\b",
+]
+HARNESS_CYCLE_TAG_RE = re.compile(r"(?<![A-Za-z0-9_])c(?:[1-9]\d{1,2}[a-z]?)(?![A-Za-z0-9_])")
+PEER_REVIEW_CLAIM_RE = re.compile(r"\b(?:refereed|peer[- ]reviewed)\b", flags=re.I)
 
 
 def strip_lean_comments(text: str) -> str:
@@ -95,14 +116,64 @@ def validate_v04_schema(doc: dict) -> tuple[bool, str]:
         return False, f"FAIL: {exc}"
 
 
+def extract_tex_theorem_numbers(tex_text: str) -> set[str]:
+    """Parse amsthm section-numbered theorem counters in main.tex (handles shared counters)."""
+    # Find shared counter declarations like \newtheorem{remark}[theorem]{Remark}
+    shared_envs = {"theorem"}
+    for m in re.finditer(r"\\newtheorem\{([A-Za-z]+)\}\[theorem\]", tex_text):
+        shared_envs.add(m.group(1))
+    # Also detect if theorem is numbered within section
+    sec_num = 0
+    thm_num = 0
+    found: set[str] = set()
+    token_re = re.compile(
+        r"\\(section)\*?\s*\{|\\begin\{(" + "|".join(sorted(shared_envs)) + r")\}"
+    )
+    for m in token_re.finditer(tex_text):
+        if m.group(1) == "section":
+            if not m.group(0).startswith("\\section*"):
+                sec_num += 1
+                thm_num = 0
+        else:
+            env = m.group(2)
+            thm_num += 1
+            if env == "theorem" and sec_num > 0:
+                found.add(f"{sec_num}.{thm_num}")
+    return found
+
+
+def check_git_commit_messages(repo: Path) -> list[str]:
+    """Return any recent git commit messages containing misleading peer-review wording."""
+    if not (repo / ".git").exists():
+        return []
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "log", "--format=%h %s", "-n", "30"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode != 0:
+            return []
+        hits = []
+        for line in proc.stdout.splitlines():
+            if PEER_REVIEW_CLAIM_RE.search(line):
+                hits.append(line.strip())
+        return hits
+    except Exception:
+        return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Palomar Registry pre-submission gatekeeper")
     parser.add_argument("repo", type=Path, help="Path to standalone Palomar repository")
+    parser.add_argument("--json", dest="json_out", type=Path, default=None, help="Optional JSON report output path")
     args = parser.parse_args()
     repo = args.repo.resolve()
 
     errors: list[str] = []
     warnings: list[str] = []
+    passed: list[str] = []
 
     def fail(msg: str) -> None:
         errors.append(msg)
@@ -113,7 +184,28 @@ def main() -> int:
         print(f"[WARN] {msg}")
 
     def ok(msg: str) -> None:
+        passed.append(msg)
         print(f"[ OK ] {msg}")
+
+    def write_json(exit_code: int) -> int:
+        if args.json_out:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(
+                json.dumps(
+                    {
+                        "repo": str(repo),
+                        "exit_code": exit_code,
+                        "error_count": len(errors),
+                        "warning_count": len(warnings),
+                        "errors": errors,
+                        "warnings": warnings,
+                        "passed": passed,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        return exit_code
 
     print(f"=== Palomar Preflight Audit: {repo} ===")
 
@@ -137,7 +229,7 @@ def main() -> int:
 
     if errors:
         print(f"\nAborted early: {len(errors)} missing required files.")
-        return 1
+        return write_json(1)
 
     # 2. Parse comparator.json & formalization.yaml
     comp = json.loads((repo / "comparator.json").read_text(encoding="utf-8"))
@@ -156,7 +248,7 @@ def main() -> int:
     else:
         ok("comparator.json: zero custom definitions")
 
-    # 3. Provenance consistency check (#243 v1 lesson)
+    # 3. Provenance & review-notes honesty checks (#243 v1 & #263 Palomar lessons)
     sources = fyaml.get("sources", [])
     has_orig = any(s.get("type") == "original-proof" for s in sources)
     has_indep = any(s.get("relationship") == "independently-proves" for s in sources)
@@ -167,6 +259,30 @@ def main() -> int:
         )
     else:
         ok(f"Provenance consistency OK (original-proof={has_orig}, independently-proves={has_indep})")
+
+    review_block = fyaml.get("review") or {}
+    review_status = str(review_block.get("status") or "")
+    review_notes = str(review_block.get("notes") or "")
+    if review_status == "self-assessed":
+        if not re.search(r"no\s+independent\s+human\s+peer", review_notes, flags=re.I):
+            warn(
+                "formalization.yaml review.notes (self-assessed) should explicitly state that "
+                "'no independent human peer refereeing has occurred' (#263 Palomar lesson)"
+            )
+        else:
+            ok("formalization.yaml review.notes explicitly disclaims independent human peer refereeing")
+
+        git_ref_hits = check_git_commit_messages(repo)
+        if git_ref_hits:
+            if not re.search(r"commit\s+message|prior\s+commit|earlier\s+commit", review_notes, flags=re.I):
+                warn(
+                    f"Git history contains 'refereed'/'peer-reviewed' wording while review.status='self-assessed' "
+                    f"({git_ref_hits[0]}) and review.notes does not clarify it (#263 Palomar lesson)"
+                )
+            else:
+                ok("Git history peer-review wording is explicitly clarified in review.notes")
+        else:
+            ok("Git commit history free of misleading 'refereed'/'peer-reviewed' wording")
 
     # 4. Theorem bijection & signature parity
     ch_text = (repo / "Challenge.lean").read_text(encoding="utf-8")
@@ -213,9 +329,11 @@ def main() -> int:
     else:
         ok("Solution.lean forbidden-token scan clean")
 
-    # 6. Prose red-flag scans (#243 v1/v2 & #263 lessons)
+    # 6. Prose red-flag scans (#243, #263, #291, #699 lessons)
     readme_text = (repo / "README.md").read_text(encoding="utf-8")
     fyaml_text = (repo / "formalization.yaml").read_text(encoding="utf-8")
+    sol_head = "\n".join(sol_text.splitlines()[:40])
+
     for label, txt in [
         ("Challenge.lean", ch_text),
         ("formalization.yaml", fyaml_text),
@@ -223,6 +341,16 @@ def main() -> int:
     ]:
         if re.search(r"\bunconditional(?:ly)?\b", txt, flags=re.I):
             warn(f"{label} contains 'unconditional(ly)' — verify against #243 v1 rule!")
+        for pat in UNQUALIFIED_NOVELTY_PATTERNS:
+            if re.search(pat, txt, flags=re.I):
+                warn(f"{label} matches unqualified novelty pattern '{pat}' (#263 Hančl/Palomar rule)")
+        cycle_hits = sorted(set(HARNESS_CYCLE_TAG_RE.findall(txt)))
+        if cycle_hits:
+            warn(f"{label} may leak internal harness cycle tag(s): {cycle_hits} (#699 lesson)")
+
+    sol_head_tags = sorted(set(HARNESS_CYCLE_TAG_RE.findall(sol_head)))
+    if sol_head_tags:
+        warn(f"Solution.lean header docstring may leak internal harness cycle tag(s): {sol_head_tags}")
 
     # Check README mentions every theorem name
     missing_in_readme = [t for t in comp_thms if t not in readme_text]
@@ -237,6 +365,9 @@ def main() -> int:
         tex_text = tex_path.read_text(encoding="utf-8")
         if re.search(r"\bunconditional(?:ly)?\b", tex_text, flags=re.I):
             warn("paper/main.tex contains 'unconditional(ly)' — verify against #243 v1 rule!")
+        for pat in UNQUALIFIED_NOVELTY_PATTERNS:
+            if re.search(pat, tex_text, flags=re.I):
+                warn(f"paper/main.tex matches unqualified novelty pattern '{pat}' (#263 Hančl/Palomar rule)")
         if "—" in tex_text:
             warn("paper/main.tex contains Unicode em-dash '—' (use ASCII '---' for Tectonic/arXiv)")
         if "Nat.log" in ch_text and re.search(r"zero-logarithm", tex_text, flags=re.I):
@@ -259,6 +390,43 @@ def main() -> int:
         else:
             ok("paper/main.tex mentions all compared Lean identifiers")
 
+        # Check formalization.yaml Theorem X.Y references vs rendered theorem counters in main.tex (#699 lesson)
+        rendered_thms = extract_tex_theorem_numbers(tex_text)
+        if rendered_thms:
+            yaml_thm_refs = set()
+            for st in fyaml.get("alignment", {}).get("statements", []):
+                for m in re.finditer(r"Theorem\s+(\d+\.\d+)", str(st.get("source") or "")):
+                    yaml_thm_refs.add(m.group(1))
+            stale_refs = sorted(yaml_thm_refs - rendered_thms)
+            if stale_refs:
+                warn(
+                    f"formalization.yaml alignment.statements references Theorem(s) {stale_refs} "
+                    f"not matching rendered section-numbered theorems {sorted(rendered_thms)} in paper/main.tex (#699 lesson)"
+                )
+            elif yaml_thm_refs:
+                ok(f"formalization.yaml Theorem X.Y numbering matches paper/main.tex ({sorted(yaml_thm_refs)})")
+
+        # Check arXiv tarball hygiene (#699 Round 4 RT-R4-02)
+        tarballs = list((repo / "paper").glob("*_arxiv.tar.gz"))
+        for tb in tarballs:
+            try:
+                with tarfile.open(tb, "r:gz") as tf:
+                    names = tf.getnames()
+                has_bib = any(n.endswith(".bib") for n in names)
+                has_bbl = any(n.endswith(".bbl") for n in names)
+                uses_bib_cmd = bool(re.search(r"\\bibliography\{", tex_text))
+                if has_bib and has_bbl:
+                    warn(f"{tb.name} bundles both .bib and .bbl (prefer inlining .bbl into main.tex and omitting .bib)")
+                elif uses_bib_cmd and not has_bib:
+                    warn(
+                        f"{tb.name} omits .bib while main.tex still invokes \\bibliography{{...}} "
+                        "(inline main.bbl into main.tex for 0-warning standalone tectonic + arXiv pdflatex builds)"
+                    )
+                else:
+                    ok(f"{tb.name} bibliography packaging clean ({len(names)} members)")
+            except Exception as exc:
+                warn(f"Could not inspect tarball {tb.name}: {exc}")
+
         anc_cores = list((repo / "paper" / "anc").glob("*Core.lean")) if (repo / "paper" / "anc").exists() else []
         if anc_cores:
             for core in anc_cores:
@@ -271,7 +439,7 @@ def main() -> int:
             warn("No paper/anc/*Core.lean found")
 
     print(f"\nSummary: {len(errors)} error(s), {len(warnings)} warning(s)")
-    return 1 if errors else 0
+    return write_json(1 if errors else 0)
 
 
 if __name__ == "__main__":
