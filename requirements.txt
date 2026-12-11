@@ -3,3 +3,5 @@ paper-preflight
 sympy
 numpy
 scipy
+pyyaml
+jsonschema
