@@ -462,6 +462,53 @@ def main() -> int:
         else:
             warn("No paper/anc/*Core.lean found")
 
+        # Check #291 Palomar review lesson: Lean verification-scope overclaim in paper/main.tex
+        overclaim_re = re.compile(
+            r"(?:every\s+mathematical\s+statement|literature\s+comparison|informal\s+proof)[^.\n]{0,120}"
+            r"(?:machine-checked|verified\s+by\s+the\s+Lean|Lean~?4\s+kernel)",
+            re.IGNORECASE,
+        )
+        if overclaim_re.search(tex_text):
+            err(
+                "paper/main.tex overstates Lean kernel verification scope (claims Lean checked every statement / "
+                "literature comparison / informal proof; state that Lean verified only the selected formal theorems "
+                "and separate author/editorial review of prose & remarks — #291 Palomar blocking lesson)"
+            )
+        else:
+            ok("paper/main.tex Lean verification scope wording clean (no overclaim on prose/literature)")
+
+    # Check #699 Palomar review lesson: Challenge vs. Solution sorry-audit separation in review.notes
+    review_notes = str(fyaml.get("review", {}).get("notes") or "")
+    if review_notes:
+        lumps_both = (
+            "Challenge.lean" in review_notes
+            and "Solution.lean" in review_notes
+            and bool(re.search(r"sorry", review_notes, re.IGNORECASE))
+            and not bool(re.search(r"(?:deliberate|intentional)\s+`?sorry`?|sorry\s+placeholder", review_notes, re.IGNORECASE))
+        )
+        if lumps_both:
+            warn(
+                "formalization.yaml review.notes mentions Challenge.lean, Solution.lean, and 'sorry' without "
+                "explicitly separating Challenge.lean's deliberate sorry placeholders from Solution.lean's 0-sorry check (#699 lesson)"
+            )
+        else:
+            ok("formalization.yaml review.notes cleanly separates Challenge vs. Solution sorry scope")
+
+    # Check #699 Palomar review lesson: unqualified 'new to our knowledge' novelty phrasing
+    novelty_re = re.compile(
+        r"\bnew\s+to\s+(?:our|the\s+authors'?)\s+knowledge\b|\bto\s+(?:our|the\s+authors'?)\s+knowledge\b[^.\n]{0,140}\b(?:is|are)\s+new\b",
+        re.IGNORECASE,
+    )
+    for rel_name in ("Challenge.lean", "formalization.yaml", "README.md"):
+        fpath = repo / rel_name
+        if fpath.exists():
+            txt = fpath.read_text(encoding="utf-8")
+            if novelty_re.search(txt):
+                warn(
+                    f"{rel_name} contains unqualified 'new to our knowledge' novelty phrasing; prefer "
+                    "'extends [specific cited results]; wider literature priority is unknown' (#699 lesson)"
+                )
+
     print(f"\nSummary: {len(errors)} error(s), {len(warnings)} warning(s)")
     return write_json(1 if errors else 0)
 
