@@ -284,6 +284,30 @@ def main() -> int:
         else:
             ok("Git commit history free of misleading 'refereed'/'peer-reviewed' wording")
 
+    # 3b. Palomar preliminary file-size (<= 10,000 lines) and Lean 4 module-header checks (#699 lesson)
+    lean_files = sorted(
+        p for p in repo.rglob("*.lean")
+        if ".lake" not in p.parts and ".git" not in p.parts and ".audit_preflight" not in p.parts
+    )
+    oversized = []
+    missing_module = []
+    for lf in lean_files:
+        lf_lines = lf.read_text(encoding="utf-8").splitlines()
+        rel = lf.relative_to(repo)
+        if len(lf_lines) > 10000:
+            oversized.append(f"{rel} ({len(lf_lines)} lines > 10,000)")
+        first_nonempty = next((ln.strip() for ln in lf_lines if ln.strip()), "")
+        if first_nonempty != "module":
+            missing_module.append(f"{rel} (first line: {first_nonempty!r})")
+    if oversized:
+        fail(f"Palomar 10,000-line per-file limit exceeded: {', '.join(oversized)}")
+    else:
+        ok(f"All {len(lean_files)} .lean file(s) within Palomar 10,000-line limit")
+    if missing_module:
+        fail(f"Palomar requires 'module' header on every .lean file; missing in: {', '.join(missing_module)}")
+    else:
+        ok(f"All {len(lean_files)} .lean file(s) begin with 'module' header")
+
     # 4. Theorem bijection & signature parity
     ch_text = (repo / "Challenge.lean").read_text(encoding="utf-8")
     sol_text = (repo / "Solution.lean").read_text(encoding="utf-8")
