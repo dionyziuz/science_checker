@@ -304,11 +304,16 @@ Write and execute a Python inspection script (`{verify_dir}/s4_packaging_audit.p
 
 Call `finish` with exact counts, hashes, and findings."""
 
+specialist_jobs = [
+    {"role": "Palomar Specialist 1: Statement Fidelity, Vacuity & Quantifier Fuzzer", "prompt": s1_prompt},
+    {"role": "Palomar Specialist 2: 4-Surface Hypothesis Parity & Adjective Auditor", "prompt": s2_prompt},
+    {"role": "Palomar Specialist 3: Provenance, Review-Honesty & Literature Referee", "prompt": s3_prompt},
+    {"role": "Palomar Specialist 4: Lean Hygiene, Dead-Code & Packaging Auditor", "prompt": s4_prompt},
+]
+
 s1_res, s2_res, s3_res, s4_res = await parallel(
-    agent(role="Palomar Specialist 1: Statement Fidelity, Vacuity & Quantifier Fuzzer", schema=SPECIALIST_SCHEMA, prompt=s1_prompt),
-    agent(role="Palomar Specialist 2: 4-Surface Hypothesis Parity & Adjective Auditor", schema=SPECIALIST_SCHEMA, prompt=s2_prompt),
-    agent(role="Palomar Specialist 3: Provenance, Review-Honesty & Literature Referee", schema=SPECIALIST_SCHEMA, prompt=s3_prompt),
-    agent(role="Palomar Specialist 4: Lean Hygiene, Dead-Code & Packaging Auditor", schema=SPECIALIST_SCHEMA, prompt=s4_prompt),
+    specialist_jobs,
+    lambda job: agent(role=job["role"], schema=SPECIALIST_SCHEMA, prompt=job["prompt"]),
 )
 
 stage2_bundle = {
