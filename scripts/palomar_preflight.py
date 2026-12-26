@@ -232,6 +232,33 @@ def main() -> int:
         return write_json(1)
 
     # 2. Parse comparator.json & formalization.yaml
+    # Also validate lakefile.toml / lake-manifest.json package names are valid Lean Names (no hyphens)
+    for manifest_rel in ["lake-manifest.json", "paper/anc/lake-manifest.json"]:
+        mp = repo / manifest_rel
+        if mp.exists():
+            mdata = json.loads(mp.read_text(encoding="utf-8"))
+            mname = mdata.get("name", "")
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(mname)):
+                fail(
+                    f"{manifest_rel}: package name {mname!r} is not a valid Lean Name "
+                    "(hyphens are rejected by Lake with 'expected a Name') — use underscores."
+                )
+            else:
+                ok(f"{manifest_rel} package name valid Lean Name ({mname})")
+    for lf_rel in ["lakefile.toml", "paper/anc/lakefile.toml"]:
+        lfp = repo / lf_rel
+        if lfp.exists():
+            m_lf = re.search(r'^\s*name\s*=\s*"([^"]+)"', lfp.read_text(encoding="utf-8"), re.M)
+            if m_lf:
+                lname = m_lf.group(1)
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", lname):
+                    fail(
+                        f"{lf_rel}: package name {lname!r} is not a valid Lean Name "
+                        "(hyphens are rejected by Lake) — use underscores."
+                    )
+                else:
+                    ok(f"{lf_rel} package name valid Lean Name ({lname})")
+
     all_comps = [
         str(p.relative_to(repo))
         for p in sorted(repo.rglob("comparator.json"))
