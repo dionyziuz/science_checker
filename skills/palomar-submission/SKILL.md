@@ -60,7 +60,7 @@ Before touching metadata or prose, confirm all of the following exit `0`:
 2. `Solution.lean` compiles with **`-DwarningAsError=true`** (`EXIT: 0`, zero errors, zero warnings, zero `sorry`).
 3. **Axiom check** on every single declaration in `comparator.json` (via a scratch `.lean` file in `/tmp/` importing/printing axioms): strictly a subset of `[propext, Quot.sound, Classical.choice]`.
 4. **Forbidden-token scan** on `Solution.lean`: zero `sorry`, `admit`, `native_decide`, `unsafe`, `implemented_by`, `extern`, or custom `axiom`.
-5. `comparator.json` specifies `challenge_module: "Challenge"`, `solution_module: "Solution"`, exact fully-qualified `theorem_names`, `definition_names: []`, `permitted_axioms: ["propext", "Quot.sound", "Classical.choice"]`, and `"enable_nanoda": true`.
+5. `comparator.json` specifies `challenge_module: "Challenge"`, `solution_module: "Solution"`, exact fully-qualified `theorem_names`, `definition_names: []` (or ONLY genuine `def`/`abbrev` constants — **NEVER** `structure`, `inductive`, or `class` declarations, which Palomar's comparator rejects with `"Challenge constant is not a definition"`, enforced as a hard error by `palomar_preflight.py`), `permitted_axioms: ["propext", "Quot.sound", "Classical.choice"]`, and `"enable_nanoda": true`.
 
 ### Phase 3: `formalization.yaml` v0.4 & Provenance Engineering (Anti-Rejection Doctrine)
 

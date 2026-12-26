@@ -232,6 +232,18 @@ def main() -> int:
         return write_json(1)
 
     # 2. Parse comparator.json & formalization.yaml
+    all_comps = [
+        str(p.relative_to(repo))
+        for p in sorted(repo.rglob("comparator.json"))
+        if ".git" not in p.parts and ".lake" not in p.parts
+    ]
+    if len(all_comps) > 1:
+        fail(
+            f"Multiple comparator.json files found in repository ({all_comps}) — "
+            "Palomar expects a single comparator.json at repository root; remove duplicates (e.g. paper/anc/comparator.json)."
+        )
+    else:
+        ok("Single comparator.json at repository root")
     comp = json.loads((repo / "comparator.json").read_text(encoding="utf-8"))
     fyaml = yaml.safe_load((repo / "formalization.yaml").read_text(encoding="utf-8"))
 
@@ -245,6 +257,40 @@ def main() -> int:
         warn("comparator.json: enable_nanoda is not true")
     if comp.get("definition_names"):
         warn(f"comparator.json has custom definition_names: {comp['definition_names']}")
+        # Hard gate: Palomar's comparator rejects `structure`, `inductive`, `class`, `theorem`, `lemma`
+        # in `definition_names` with "Challenge constant is not a definition" (QTH #2 / Stage IV lesson).
+        chal_text_for_defs = (repo / "Challenge.lean").read_text(encoding="utf-8")
+        non_def_kinds = {}
+        missing_defs = []
+        for full_name in comp["definition_names"]:
+            short_name = full_name.split(".")[-1]
+            # Match top-level declaration kind in Challenge.lean (ignoring comments)
+            m_nondef = re.search(
+                rf"^\s*(?:private\s+|protected\s+|noncomputable\s+)*(structure|inductive|class|theorem|lemma)\s+{re.escape(short_name)}\b",
+                chal_text_for_defs,
+                re.M,
+            )
+            m_def = re.search(
+                rf"^\s*(?:private\s+|protected\s+|noncomputable\s+)*(?:def|abbrev)\s+{re.escape(short_name)}\b",
+                chal_text_for_defs,
+                re.M,
+            )
+            if m_nondef:
+                non_def_kinds[full_name] = m_nondef.group(1)
+            elif not m_def:
+                missing_defs.append(full_name)
+        if non_def_kinds:
+            fail(
+                "comparator.json definition_names contains non-definition constant(s) "
+                f"{non_def_kinds} — Palomar's comparator rejects structure/inductive/class "
+                "entries with 'Challenge constant is not a definition'. Remove them from definition_names."
+            )
+        elif missing_defs:
+            fail(
+                f"comparator.json definition_names not found as def/abbrev in Challenge.lean: {missing_defs}"
+            )
+        else:
+            ok(f"comparator.json definition_names all verified as def/abbrev ({len(comp['definition_names'])} entries, 0 structures/inductives)")
     else:
         ok("comparator.json: zero custom definitions")
 
